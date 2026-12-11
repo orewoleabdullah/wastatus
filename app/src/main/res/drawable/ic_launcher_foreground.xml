@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Status Ring -->
+    <path
+        android:strokeColor="#25D366"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M54,18 A36,36 0 1,1 53.9,18" />
+
+    <!-- Chat Bubble -->
+    <path
+        android:fillColor="#25D366"
+        android:pathData="M54,32 C41.3,32 31,42.3 31,55 C31,60.1 32.7,64.8 35.6,68.7 L32,80 L43.7,76.5 C46.9,78.2 50.3,79 54,79 C66.7,79 77,68.7 77,56 C77,43.3 66.7,32 54,32 Z" />
+
+    <!-- Download Arrow Inside Bubble -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,44 L54,62 M46,54 L54,62 L62,54"
+        android:strokeWidth="5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

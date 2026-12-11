@@ -1,0 +1,16 @@
+# R8 Keep Rules for Wa Status
+
+# Coil Image Loader
+-keep class io.coilkt.** { *; }
+-dontwarn io.coilkt.**
+
+# Media3 ExoPlayer
+-keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.ui.** { *; }
+-keep class androidx.media3.common.** { *; }
+-dontwarn androidx.media3.**
+
+# DataStore Preferences
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
+    <fields>;
+}
