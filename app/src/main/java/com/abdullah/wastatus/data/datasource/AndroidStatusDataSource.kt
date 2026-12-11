@@ -27,6 +27,8 @@ class AndroidStatusDataSource(
 
     private companion object {
         private const val TAG = "StatusDebug"
+        @Volatile private var cachedSavedNames: Set<String> = emptySet()
+        private var lastSavedCacheTime: Long = 0L
     }
 
     override suspend fun getStatuses(
@@ -59,8 +61,6 @@ class AndroidStatusDataSource(
                     return@withContext emptyList()
                 }
 
-            Log.d(TAG, "Bulk SAF Query starting. treeUri: $treeUri, parentDocId: $parentDocId")
-
             var childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
 
             val projection = arrayOf(
@@ -71,42 +71,35 @@ class AndroidStatusDataSource(
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED
             )
 
-            var cursor: android.database.Cursor? = null
-
-            // If parentDocId already ends with .Statuses, query children immediately in 1 query!
-            if (parentDocId.endsWith(".Statuses")) {
-                cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
+            val cursor = if (parentDocId.endsWith(".Statuses")) {
+                context.contentResolver.query(childrenUri, projection, null, null, null)
             } else {
-                cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
-                if (cursor != null) {
-                    var statusesSubFolderDocId: String? = null
-                    val idIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-
-                    while (cursor.moveToNext()) {
-                        val docId = if (idIndex >= 0) cursor.getString(idIndex) else null
-                        val displayName = if (nameIndex >= 0) cursor.getString(nameIndex) else null
-                        val mimeType = if (mimeIndex >= 0) cursor.getString(mimeIndex) else null
-
-                        if (displayName == ".Statuses" && mimeType == DocumentsContract.Document.MIME_TYPE_DIR && docId != null) {
-                            statusesSubFolderDocId = docId
+                val initialCursor = context.contentResolver.query(childrenUri, projection, null, null, null)
+                var subFolderDocId: String? = null
+                initialCursor?.use { c ->
+                    val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    while (c.moveToNext()) {
+                        val dId = if (idIdx >= 0) c.getString(idIdx) else null
+                        val dName = if (nameIdx >= 0) c.getString(nameIdx) else null
+                        val mMime = if (mimeIdx >= 0) c.getString(mimeIdx) else null
+                        if (dName == ".Statuses" && mMime == DocumentsContract.Document.MIME_TYPE_DIR && dId != null) {
+                            subFolderDocId = dId
                             break
                         }
                     }
-                    cursor.close()
-
-                    if (statusesSubFolderDocId != null) {
-                        Log.d(TAG, "Found '.Statuses' subfolder docId: $statusesSubFolderDocId. Querying subfolder...")
-                        childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, statusesSubFolderDocId)
-                        cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
-                    } else {
-                        cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
-                    }
+                }
+                if (subFolderDocId != null) {
+                    childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, subFolderDocId)
+                    context.contentResolver.query(childrenUri, projection, null, null, null)
+                } else {
+                    initialCursor
                 }
             }
 
-            val savedFileNames = getSavedFileNames()
+            // Use cached saved names for instant loading (<20ms)
+            val savedFileNames = getCachedSavedFileNames()
 
             cursor?.use { c ->
                 val idCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
@@ -126,7 +119,6 @@ class AndroidStatusDataSource(
 
                     val mediaType = getMediaTypeFromName(name, mimeType) ?: continue
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-
                     val isSaved = savedFileNames.contains(name)
 
                     resultList.add(
@@ -145,7 +137,7 @@ class AndroidStatusDataSource(
                 }
             }
             val elapsed = System.currentTimeMillis() - startTime
-            Log.d(TAG, "Bulk SAF query finished in ${elapsed}ms. Loaded ${resultList.size} items.")
+            Log.d(TAG, "Lightning-fast SAF query finished in ${elapsed}ms. Loaded ${resultList.size} items.")
         } catch (e: SecurityException) {
             Log.e(TAG, "SecurityException in getStatusesFromSafTree: ${e.message}", e)
             throw e
@@ -165,14 +157,10 @@ class AndroidStatusDataSource(
             )
 
             val statusDir = candidates.firstOrNull { it.exists() && it.isDirectory }
-                ?: run {
-                    Log.d(TAG, "Legacy status directory not found for ${account.displayName}")
-                    return@withContext emptyList()
-                }
+                ?: return@withContext emptyList()
 
-            Log.d(TAG, "Reading legacy status directory: ${statusDir.absolutePath}")
             val files = statusDir.listFiles() ?: return@withContext emptyList()
-            val savedFileNames = getSavedFileNames()
+            val savedFileNames = getCachedSavedFileNames()
 
             for (file in files) {
                 if (file.isDirectory || file.name == ".nomedia") continue
@@ -198,7 +186,6 @@ class AndroidStatusDataSource(
                     )
                 )
             }
-            Log.d(TAG, "Loaded ${resultList.size} legacy status items.")
             resultList.sortedByDescending { it.lastModified }
         }
 
@@ -290,7 +277,16 @@ class AndroidStatusDataSource(
         return list
     }
 
-    private fun getSavedFileNames(): Set<String> {
+    private fun getCachedSavedFileNames(): Set<String> {
+        val now = System.currentTimeMillis()
+        if (now - lastSavedCacheTime > 5000 || cachedSavedNames.isEmpty()) {
+            cachedSavedNames = getSavedFileNamesSync()
+            lastSavedCacheTime = now
+        }
+        return cachedSavedNames
+    }
+
+    private fun getSavedFileNamesSync(): Set<String> {
         val names = mutableSetOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             names.addAll(getMediaStoreDisplayNames(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Pictures/StatusSaver%"))
@@ -351,7 +347,7 @@ class AndroidStatusDataSource(
                 contentValues.clear()
                 contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 context.contentResolver.update(insertedUri, contentValues, null, null)
-                Log.d(TAG, "Saved status via MediaStore: ${status.fileName}")
+                cachedSavedNames = emptySet() // invalidate cache
                 true
             } else {
                 val parentDir = if (isVideo) {
@@ -373,7 +369,7 @@ class AndroidStatusDataSource(
                     arrayOf(mimeType),
                     null
                 )
-                Log.d(TAG, "Saved status via File API: ${destFile.absolutePath}")
+                cachedSavedNames = emptySet() // invalidate cache
                 true
             }
         }
@@ -382,7 +378,7 @@ class AndroidStatusDataSource(
     override suspend fun deleteSavedStatus(status: StatusModel): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val file = File(status.uri.path ?: status.id)
-            if (status.uri.scheme == "content") {
+            val success = if (status.uri.scheme == "content") {
                 val deletedRows = context.contentResolver.delete(status.uri, null, null)
                 deletedRows > 0
             } else if (file.exists() && file.delete()) {
@@ -394,11 +390,14 @@ class AndroidStatusDataSource(
                 )
                 true
             } else false
+
+            if (success) cachedSavedNames = emptySet()
+            success
         }
     }
 
     override suspend fun isStatusSaved(fileName: String): Boolean = withContext(Dispatchers.IO) {
-        getSavedFileNames().contains(fileName)
+        getCachedSavedFileNames().contains(fileName)
     }
 
     override suspend fun stageForSharing(status: StatusModel): Result<Uri> = withContext(Dispatchers.IO) {
